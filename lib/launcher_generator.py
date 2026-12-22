@@ -5042,8 +5042,10 @@ fn device_is_high_density(app: &AndroidApp) -> Option<bool> {
 /// and stamp the resulting state onto this frame's events, suppressing the text character that
 /// would otherwise be emitted alongside a Ctrl/Command shortcut.
 fn apply_android_modifiers(state: &mut egui::Modifiers, raw: &mut egui::RawInput) {
-    let before = *state;
-    let mut kept: Vec<egui::Event> = Vec::with_capacity(raw.events.len());
+    // Android/winit may identify a modifier in either the logical OR physical key.
+    // In particular, Control is sometimes absent from the logical-key mapping while
+    // physical_key is ControlLeft/ControlRight. Never prefer one field exclusively.
+    let mut kept: Vec<egui::Event> = Vec::with_capacity(raw.events.len() + 1);
     for mut event in raw.events.drain(..) {
         match &mut event {
             egui::Event::ModifiersChanged(m) => {
@@ -5052,14 +5054,21 @@ fn apply_android_modifiers(state: &mut egui::Modifiers, raw: &mut egui::RawInput
                 state.alt = m.alt;
                 state.mac_cmd = m.mac_cmd;
                 state.command = m.command || m.ctrl;
-                kept.push(event);
             }
             egui::Event::Key { key, physical_key, pressed, modifiers, .. } => {
-                let tracked = physical_key.unwrap_or(*key);
-                match tracked {
-                    egui::Key::ShiftLeft | egui::Key::ShiftRight => state.shift = *pressed,
-                    egui::Key::ControlLeft | egui::Key::ControlRight => state.ctrl = *pressed,
-                    egui::Key::AltLeft | egui::Key::AltRight => state.alt = *pressed,
+                let modifier_key = [Some(*key), *physical_key]
+                    .into_iter()
+                    .flatten()
+                    .find(|candidate| matches!(
+                        candidate,
+                        egui::Key::ShiftLeft | egui::Key::ShiftRight
+                            | egui::Key::ControlLeft | egui::Key::ControlRight
+                            | egui::Key::AltLeft | egui::Key::AltRight
+                    ));
+                match modifier_key {
+                    Some(egui::Key::ShiftLeft | egui::Key::ShiftRight) => state.shift = *pressed,
+                    Some(egui::Key::ControlLeft | egui::Key::ControlRight) => state.ctrl = *pressed,
+                    Some(egui::Key::AltLeft | egui::Key::AltRight) => state.alt = *pressed,
                     _ => {}
                 }
                 state.mac_cmd = false;
@@ -5067,25 +5076,13 @@ fn apply_android_modifiers(state: &mut egui::Modifiers, raw: &mut egui::RawInput
                 if matches!(*key, egui::Key::Backspace | egui::Key::Delete) {
                     *modifiers = egui::Modifiers::default();
                 } else {
-                    modifiers.shift |= state.shift;
-                    modifiers.ctrl |= state.ctrl;
-                    modifiers.alt |= state.alt;
-                    modifiers.command |= state.command;
+                    *modifiers = *state;
                 }
                 kept.push(event);
             }
-            egui::Event::PointerButton { modifiers, .. } => {
-                modifiers.shift |= state.shift;
-                modifiers.ctrl |= state.ctrl;
-                modifiers.alt |= state.alt;
-                modifiers.command |= state.command;
-                kept.push(event);
-            }
-            egui::Event::MouseWheel { modifiers, .. } => {
-                modifiers.shift |= state.shift;
-                modifiers.ctrl |= state.ctrl;
-                modifiers.alt |= state.alt;
-                modifiers.command |= state.command;
+            egui::Event::PointerButton { modifiers, .. }
+            | egui::Event::MouseWheel { modifiers, .. } => {
+                *modifiers = *state;
                 kept.push(event);
             }
             egui::Event::Text(_) if state.ctrl || state.command || state.mac_cmd => {}
@@ -5096,10 +5093,10 @@ fn apply_android_modifiers(state: &mut egui::Modifiers, raw: &mut egui::RawInput
             _ => kept.push(event),
         }
     }
+    // egui reads the held modifier state from ModifiersChanged. Emit it on every
+    // frame so it remains correct across frames with no key events and touch events.
+    kept.push(egui::Event::ModifiersChanged(*state));
     raw.events = kept;
-    if *state != before {
-        raw.events.push(egui::Event::ModifiersChanged(*state));
-    }
 }
 
 /// Read the Android system clipboard's text (empty when there is none). Reaches
