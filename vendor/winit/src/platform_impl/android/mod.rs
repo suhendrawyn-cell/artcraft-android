@@ -891,6 +891,7 @@ impl<T: 'static> EventLoop<T> {
                 .sqrt();
 
                 match self.gesture {
+                    Gesture::SinglePan => return GestureStep::None,
                     Gesture::Undecided => {
                         // A pinch changes the spread much more than the midpoint moves; that is a
                         // zoom, not a scroll. Until one of the gestures is clearly bigger, the
@@ -931,6 +932,7 @@ impl<T: 'static> EventLoop<T> {
                 }
 
                 match self.gesture {
+                    Gesture::SinglePan => GestureStep::None,
                     Gesture::Pinch => {
                         if let Some(seq) = &mut self.touch_seq {
                             seq.gestured = true;
