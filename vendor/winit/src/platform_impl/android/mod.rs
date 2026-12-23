@@ -851,6 +851,7 @@ impl<T: 'static> EventLoop<T> {
                 }
                 // The number of fingers this event carries, and the number we were tracking. A
                 // change in either (a third finger landing, one of two lifting) ends the gesture.
+                if self.touch_points.len() != 2 || motion_event.pointer_count() != 2 {
                     // Keep the tracked positions current even for 1 or 3+ fingers (we just don't
                     // scroll for those), so a later two-finger move has a correct previous point.
                     self.sync_touch_points(motion_event);
