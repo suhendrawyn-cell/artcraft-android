@@ -334,6 +334,8 @@ const TAP_MAX_DURATION: std::time::Duration = std::time::Duration::from_millis(4
 enum Gesture {
     /// Not decided yet: the fingers are still inside the deadzone.
     Undecided,
+    /// A one-finger drag: reported as scrolling after the touch slop.
+    SinglePan,
     /// A two-finger pan: reported as scrolling.
     Pan,
     /// A pinch: reported as a zoom.
@@ -355,9 +357,10 @@ enum PadGesture {
 
 /// What the backend made of a multi-finger gesture.
 enum GestureStep {
-    /// Not a two-finger gesture, or still inside the deadzone: the fingers are reported as
-    /// touches.
+    /// Not a gesture, or still inside the deadzone: the fingers are reported as touches.
     None,
+    /// A one-finger drag that has crossed the touch slop and should scroll.
+    SinglePan(PhysicalPosition<f64>),
     /// A pan: the two fingers' midpoint moved by this much (physical pixels).
     Pan(PhysicalPosition<f64>),
     /// A pinch: the fingers spread (or closed) by this factor since the last step.
@@ -820,9 +823,34 @@ impl<T: 'static> EventLoop<T> {
                         }
                     }
                 }
+                // A single-finger drag becomes a scroll once it clears the touch slop. Until
+                // then it remains an ordinary touch, preserving taps and caret placement.
+                if self.touch_points.len() == 1 && motion_event.pointer_count() == 1 {
+                    let pointer = motion_event.pointer_at_index(0);
+                    let current = pointer_position(&pointer);
+                    let previous = self.touch_points[0].1;
+                    let origin = self.touch_seq.as_ref()
+                        .and_then(|seq| seq.start_positions.first().map(|(_, p)| *p));
+                    let crossed_slop = origin.map_or(false, |start| {
+                        ((current.x - start.x).powi(2) + (current.y - start.y).powi(2)).sqrt() > TAP_SLOP_PX
+                    });
+                    if self.gesture == Gesture::Undecided && crossed_slop {
+                        self.gesture = Gesture::SinglePan;
+                    }
+                    self.sync_touch_points(motion_event);
+                    if self.gesture == Gesture::SinglePan {
+                        if let Some(seq) = &mut self.touch_seq {
+                            seq.moved = true;
+                            seq.gestured = true;
+                        }
+                        return GestureStep::SinglePan(PhysicalPosition {
+                            x: (current.x - previous.x) * PAN_SPEED,
+                            y: (current.y - previous.y) * PAN_SPEED,
+                        });
+                    }
+                }
                 // The number of fingers this event carries, and the number we were tracking. A
                 // change in either (a third finger landing, one of two lifting) ends the gesture.
-                if self.touch_points.len() != 2 || motion_event.pointer_count() != 2 {
                     // Keep the tracked positions current even for 1 or 3+ fingers (we just don't
                     // scroll for those), so a later two-finger move has a correct previous point.
                     self.sync_touch_points(motion_event);
@@ -1735,6 +1763,44 @@ impl<T: 'static> EventLoop<T> {
 
                         if !any_stylus {
                             match self.recognise_touch_gesture(motion_event) {
+                                GestureStep::SinglePan(delta) => {
+                                    trace!("One-finger scroll {device_id:?} {delta:?}");
+                                    if let Some((id, location)) = self.gesture_pointer.take() {
+                                        callback(
+                                            event::Event::WindowEvent {
+                                                window_id,
+                                                event: event::WindowEvent::Touch(event::Touch {
+                                                    device_id,
+                                                    phase: event::TouchPhase::Cancelled,
+                                                    location,
+                                                    id: id as u64,
+                                                    force: None,
+                                                }),
+                                            },
+                                            self.window_target(),
+                                        );
+                                    }
+                                    let position = pointer_position(&motion_event.pointer_at_index(0));
+                                    callback(
+                                        event::Event::WindowEvent {
+                                            window_id,
+                                            event: event::WindowEvent::CursorMoved { device_id, position },
+                                        },
+                                        self.window_target(),
+                                    );
+                                    callback(
+                                        event::Event::WindowEvent {
+                                            window_id,
+                                            event: event::WindowEvent::MouseWheel {
+                                                device_id,
+                                                delta: event::MouseScrollDelta::PixelDelta(delta),
+                                                phase: event::TouchPhase::Moved,
+                                            },
+                                        },
+                                        self.window_target(),
+                                    );
+                                    return input_status;
+                                }
                                 GestureStep::Pan(delta) => {
                                     trace!("Two-finger scroll {device_id:?} {delta:?}");
                                     if let Some(midpoint) = self.touch_midpoint() {
