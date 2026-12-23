@@ -752,3 +752,4 @@ jobs:
           name: failed-build-log
           path: all-build-logs/*.log
 # Build trigger: WordCraft-only verification for POCO Pad X1 input fixes.
+# Keep targeted CI builds on this development branch.
