@@ -626,6 +626,40 @@ public final class __CLASS__ extends NativeActivity {
 
                 @Override
                 public boolean sendKeyEvent(KeyEvent event) {
+                    // The native winit event loop owns editor shortcuts for a physical keyboard.
+                    // BaseInputConnection also interprets Ctrl/Meta+A/C/V/X/Z/Y and Shift+arrows
+                    // against this tiny IME mirror. In particular Ctrl+V invokes
+                    // performContextMenuAction(android.R.id.paste), which queues the clipboard
+                    // text through imeQueue while the same physical shortcut is delivered to
+                    // egui through winit. That makes one paste execute twice. Consume only the
+                    // IME-side copy of these hardware shortcuts; the native event remains the
+                    // single source of truth for the actual document editor.
+                    if (event != null && !isFromSoftKeyboard(event)) {
+                        int code = event.getKeyCode();
+                        boolean command = event.isCtrlPressed() || event.isMetaPressed();
+                        boolean editorShortcut = command && (
+                                code == KeyEvent.KEYCODE_A
+                                || code == KeyEvent.KEYCODE_C
+                                || code == KeyEvent.KEYCODE_V
+                                || code == KeyEvent.KEYCODE_X
+                                || code == KeyEvent.KEYCODE_Z
+                                || code == KeyEvent.KEYCODE_Y
+                        );
+                        boolean extendSelection = event.isShiftPressed() && (
+                                code == KeyEvent.KEYCODE_DPAD_LEFT
+                                || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                                || code == KeyEvent.KEYCODE_DPAD_UP
+                                || code == KeyEvent.KEYCODE_DPAD_DOWN
+                                || code == KeyEvent.KEYCODE_MOVE_HOME
+                                || code == KeyEvent.KEYCODE_MOVE_END
+                                || code == KeyEvent.KEYCODE_PAGE_UP
+                                || code == KeyEvent.KEYCODE_PAGE_DOWN
+                        );
+                        if (editorShortcut || extendSelection) {
+                            return true;
+                        }
+                    }
+
                     // DEL/ENTER from any keyboard (soft or hardware) queue directly: the mirror
                     // may be empty or just reset, in which case letting the default
                     // implementation delete from it queues nothing and the editor never deletes.

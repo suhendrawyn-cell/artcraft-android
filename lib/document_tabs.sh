@@ -75,7 +75,7 @@ slot_anchor = '            .title_bar(WordApp::title_bar_slot_version, chrome::t
 slot = """            .title_bar(WordApp::title_bar_slot_version, chrome::title_bar::show)
             .top(Slot::new("documentTabs").size(SlotSize::Content), WordApp::document_tabs_slot_version, |ui, _cx, app: &mut WordApp| {
                 if !stale(app) {
-                    documents::show_document_tabs(ui, app);
+                    WordApp::show_document_tabs(ui, app);
                 }
             })
 """
