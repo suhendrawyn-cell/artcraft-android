@@ -50,6 +50,7 @@ import android.text.InputType;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.view.InputDevice;
+import android.hardware.input.InputManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -146,15 +147,52 @@ public final class __CLASS__ extends NativeActivity {
     private final ConcurrentLinkedQueue<String> imeQueue = new ConcurrentLinkedQueue<>();
     private volatile ArtCraftInputView inputView;
     private boolean lastHardwareKeyboardActive = false;
+    private InputManager inputManager;
+    private final InputManager.InputDeviceListener inputDeviceListener = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int deviceId) { refreshHardwareKeyboardState(); }
+        @Override public void onInputDeviceRemoved(int deviceId) { refreshHardwareKeyboardState(); }
+        @Override public void onInputDeviceChanged(int deviceId) { refreshHardwareKeyboardState(); }
+    };
 
+    /**
+     * Prefer actual connected input devices over Configuration.keyboard: Android/desktop-mode
+     * configurations are not always refreshed when a Bluetooth or pogo-pin keyboard is attached.
+     * Virtual devices (including the on-screen IME) are deliberately excluded.
+     */
     private boolean isHardwareKeyboardActive() {
         try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice device = InputDevice.getDevice(id);
+                if (device != null && !device.isVirtual()
+                        && (device.getSources() & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD) {
+                    return true;
+                }
+            }
             Configuration cfg = getResources().getConfiguration();
             return cfg.keyboard == Configuration.KEYBOARD_QWERTY
                     && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private void refreshHardwareKeyboardState() {
+        boolean connected = isHardwareKeyboardActive();
+        if (connected == lastHardwareKeyboardActive) return;
+        lastHardwareKeyboardActive = connected;
+        runOnUiThread(() -> {
+            ArtCraftInputView view = inputView;
+            if (view == null || view.getVisibility() != View.VISIBLE || !imeShowImplicitFlag) return;
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm == null) return;
+            if (connected) {
+                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+            } else {
+                view.requestFocus();
+                imm.restartInput(view);
+                imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
     }
 
     private void wakeNativeLoop() {
@@ -310,7 +348,10 @@ public final class __CLASS__ extends NativeActivity {
                         inputView.setFocusableInTouchMode(true);
                         inputView.requestFocus();
                     }
-                    if (!implicit || !wasVisible) {
+                    // Implicit requests come from tapping an editor. Keep the editor focused for
+                    // hardware input, but do not let the soft keyboard cover the workspace.
+                    // Explicit imeShow() remains available as a manual summon in either mode.
+                    if (!implicit || !isHardwareKeyboardActive()) {
                         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                         if (imm != null) {
                             imm.showSoftInput(inputView, implicit ? InputMethodManager.SHOW_IMPLICIT : 0);
@@ -1379,6 +1420,11 @@ public final class __CLASS__ extends NativeActivity {
         suppressSelectionHandles();
         installDropTarget();
         installInputView();
+        inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (inputManager != null) {
+            inputManager.registerInputDeviceListener(inputDeviceListener, new android.os.Handler(Looper.getMainLooper()));
+        }
+        lastHardwareKeyboardActive = isHardwareKeyboardActive();
         handleIncomingFiles(getIntent());
     }
 
@@ -1421,6 +1467,10 @@ public final class __CLASS__ extends NativeActivity {
             }
             ALogger.i(TAG, "finished; ending the process");
             android.os.Process.killProcess(android.os.Process.myPid());
+        }
+        if (inputManager != null) {
+            try { inputManager.unregisterInputDeviceListener(inputDeviceListener); } catch (Throwable ignored) {}
+            inputManager = null;
         }
         super.onDestroy();
     }
